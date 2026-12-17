@@ -52,8 +52,16 @@ CAMPAIGN_KEYWORDS = [
     "indirim", "fırsat", "firsat", "bilet", "eur", "€", "euro"
 ]
 
+HTTP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; FlightTrackerBot/1.0)"
+}
+
 STATE_FILE = Path("seen_alerts.json")
 SERPAPI_URL = "https://serpapi.com/search.json"
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
 
 
 def load_seen_alerts() -> set[str]:
@@ -63,7 +71,7 @@ def load_seen_alerts() -> set[str]:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         return set(data.get("seen", []))
     except Exception as exc:
-        print(f"[WARN] seen_alerts.json okunamadı: {exc}")
+        log(f"[WARN] seen_alerts.json okunamadı: {exc}")
         return set()
 
 
@@ -103,7 +111,7 @@ def parse_price(raw_price) -> float | None:
 
 def send_telegram_message(text: str) -> None:
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("[WARN] Telegram ayarları eksik, konsola yazdırılıyor:\n" + text)
+        log("[WARN] Telegram ayarları eksik, konsola yazdırılıyor:\n" + text)
         return
 
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -114,32 +122,33 @@ def send_telegram_message(text: str) -> None:
         "disable_web_page_preview": False,
     }
     try:
-        resp = requests.post(url, json=payload, timeout=20)
+        resp = requests.post(url, json=payload, timeout=15)
         resp.raise_for_status()
     except requests.RequestException as exc:
-        print(f"[ERROR] Telegram mesajı gönderilemedi: {exc}")
+        log(f"[ERROR] Telegram mesajı gönderilemedi: {exc}")
 
 
 def serpapi_get(params: dict, label: str) -> dict | None:
     try:
-        resp = requests.get(SERPAPI_URL, params=params, timeout=30)
+        resp = requests.get(SERPAPI_URL, params=params, headers=HTTP_HEADERS, timeout=20)
         resp.raise_for_status()
         data = resp.json()
     except requests.RequestException as exc:
-        print(f"[ERROR] {label} SerpApi isteği başarısız: {exc}")
+        log(f"[ERROR] {label} SerpApi isteği başarısız: {exc}")
         return None
     except ValueError as exc:
-        print(f"[ERROR] {label} JSON parse hatası: {exc}")
+        log(f"[ERROR] {label} JSON parse hatası: {exc}")
         return None
 
     if data.get("error"):
-        print(f"[WARN] {label}: {data['error']}")
+        log(f"[WARN] {label}: {data['error']}")
         return None
 
     return data
 
 
 def fetch_flights_for_route(departure_id: str, dest_code: str, dest_label: str) -> dict | None:
+    log(f"[INFO] Sorgulanıyor: {departure_id} -> {dest_code} ({dest_label})...")
     params = {
         "engine": "google_flights",
         "departure_id": departure_id,
@@ -171,6 +180,7 @@ def fetch_flights_for_route(departure_id: str, dest_code: str, dest_label: str) 
                 airline_name = legs[0].get("airline") or airline_name
 
     if cheapest_raw is None:
+        log(f"[INFO] {departure_id} -> {dest_code}: fiyat bulunamadı")
         return None
 
     if QUERY_CURRENCY == "EUR":
@@ -180,7 +190,7 @@ def fetch_flights_for_route(departure_id: str, dest_code: str, dest_label: str) 
         price_try = cheapest_raw
         price_eur = cheapest_raw / EUR_TO_TRY
 
-    print(
+    log(
         f"[INFO] {departure_id} -> {dest_code} ({dest_label}): "
         f"en ucuz={price_try:,.0f} TRY (~{price_eur:.0f} EUR) | {airline_name}"
     )
@@ -213,15 +223,18 @@ def scan_campaign_rss() -> list[dict]:
     campaigns = []
 
     for feed_url in RSS_FEEDS:
+        log(f"[INFO] RSS çekiliyor: {feed_url}...")
         try:
-            parsed = feedparser.parse(feed_url)
+            resp = requests.get(feed_url, headers=HTTP_HEADERS, timeout=15)
+            resp.raise_for_status()
+            parsed = feedparser.parse(resp.content)
         except Exception as exc:
-            print(f"[WARN] RSS okunamadı ({feed_url}): {exc}")
+            log(f"[WARN] RSS okunamadı ({feed_url}): {exc}")
             continue
 
         feed_title = parsed.feed.get("title", feed_url)
         entries = getattr(parsed, "entries", [])
-        print(f"[INFO] RSS ({feed_url}): {len(entries)} kayıt okundu")
+        log(f"[INFO] RSS ({feed_url}): {len(entries)} kayıt okundu")
 
         for entry in entries:
             title = (entry.get("title") or "").strip()
@@ -245,13 +258,13 @@ def run_bot() -> None:
     if not SERPAPI_KEY:
         raise RuntimeError("SERPAPI_KEY tanımlı değil.")
 
-    print(f"[INFO] Tarih penceresi: {OUTBOUND_DATE} -> {RETURN_DATE} | Limit: <= {MAX_PRICE_EUR:.0f} EUR")
+    log(f"[INFO] Tarih penceresi: {OUTBOUND_DATE} -> {RETURN_DATE} | Limit: <= {MAX_PRICE_EUR:.0f} EUR")
     seen = load_seen_alerts()
     new_alerts_count = 0
 
     for origin in DEPARTURE_AIRPORTS:
         deals = fetch_roundtrip_europe_deals(origin)
-        print(f"[INFO] {origin}: limit altı fırsat={len(deals)}")
+        log(f"[INFO] {origin}: limit altı fırsat={len(deals)}")
         for d in deals:
             fp = make_fingerprint(
                 f"flight|{d['origin']}|{d['destination']}|{d['price_eur']:.0f}|{d['start_date']}|{d['end_date']}"
@@ -292,7 +305,7 @@ def run_bot() -> None:
         send_telegram_message(msg)
 
     save_seen_alerts(seen)
-    print(f"[DONE] Tarama tamamlandı. Yeni bildirim sayısı: {new_alerts_count}")
+    log(f"[DONE] Tarama tamamlandı. Yeni bildirim sayısı: {new_alerts_count}")
 
 
 if __name__ == "__main__":
